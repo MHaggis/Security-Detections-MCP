@@ -9,7 +9,7 @@
 import './isolated-db.js';
 import assert from 'node:assert/strict';
 import { getDb, initDb, closeDb, recreateDb } from '../dist/db/connection.js';
-import { addLearning, getRelevantLearnings, getRelevantDecisions, logDecision, searchKnowledge } from '../dist/db/knowledge.js';
+import { addLearning, getRelevantLearnings, getRelevantDecisions, logDecision, searchKnowledge, createEntity, createRelation, addObservation } from '../dist/db/knowledge.js';
 
 const findDecision = word => getRelevantDecisions(word).length;
 const findLearning = word => getRelevantLearnings(word).length;
@@ -51,6 +51,45 @@ save('fresh');
 assert.equal(findDecision('fresh'), 1, 'a new decision is found');
 assert.equal(findLearning('fresh'), 1, 'a new learning is found');
 assert.ok(JSON.stringify(searchKnowledge('fresh')).includes('decision fresh'), 'the combined search finds it too');
+
+// 2a. SQLite FTS5's bareword grammar rejects common security identifiers.
+save('sdclt.exe');
+save('sdclt unrelated exe');
+createEntity('sdclt.exe', 'process');
+createEntity('fixture-target', 'concept');
+createRelation('sdclt.exe', 'fixture-target', 'associated_with', 'synthetic relation');
+addObservation('sdclt.exe', 'synthetic observation');
+assert.throws(
+  () => db.prepare('SELECT rowid FROM kg_decisions_fts WHERE kg_decisions_fts MATCH ?').all('sdclt.exe'),
+  /fts5: syntax error near/,
+  'reproduce the raw SQLite parse failure before checking repaired searches'
+);
+for (const term of ['sdclt.exe', 'STORM-0501', 'CVE-2026-12345', 'C:\\Fixture\\example.exe', 'user@example.test', 'name"quoted']) {
+  if (term !== 'sdclt.exe') save(term);
+  assert.equal(findDecision(term), 1, 'literal decision lookup: ' + term);
+  assert.equal(findLearning(term), 1, 'literal learning lookup: ' + term);
+  const results = searchKnowledge(term);
+  assert.equal(results.filter(r => r.type === 'decision').length, 1, 'combined decision lookup: ' + term);
+  assert.equal(results.filter(r => r.type === 'learning').length, 1, 'combined learning lookup: ' + term);
+}
+assert.deepEqual(
+  [...new Set(searchKnowledge('sdclt.exe').map(r => r.type))].sort(),
+  ['decision', 'entity', 'learning', 'observation', 'relation'],
+  'all five FTS tables support literal punctuation'
+);
+assert.equal(findDecision('"sdclt.exe"'), 1, 'explicit FTS phrase remains supported');
+assert.equal(findDecision('sdcl*'), 2, 'valid FTS prefix remains supported');
+assert.equal(findDecision('sdclt AND unrelated'), 1, 'valid FTS AND remains supported');
+assert.equal(findDecision('sdclt NOT unrelated'), 1, 'valid FTS NOT remains supported');
+assert.equal(findDecision('fresh OR earlier'), 2, 'valid FTS OR remains supported');
+assert.equal(findDecision('sdclt.exe OR fresh'), 2, 'literal repair retains OR');
+assert.equal(findDecision('context:fresh'), 1, 'valid FTS column filter remains supported');
+assert.deepEqual(searchKnowledge('context:fresh').map(r => r.type), ['decision'], 'unknown columns stay unsearchable');
+assert.equal(getRelevantDecisions('sdclt.exe', { decision_type: 'missing' }).length, 0, 'decision type filter applies after repair');
+assert.equal(getRelevantLearnings('sdclt.exe', { learning_type: 'missing' }).length, 0, 'learning type filter applies after repair');
+assert.equal(findDecision('...'), 0, 'punctuation-only searches have no tokens');
+assert.equal(findLearning('   '), 0, 'whitespace-only searches have no tokens');
+assert.equal(searchKnowledge('...').length, 0, 'punctuation-only combined search has no tokens');
 
 // 3. The search tables come back after the database is rebuilt in the same process.
 // Also reopen a database with an existing FTS table but a missing insert trigger.
