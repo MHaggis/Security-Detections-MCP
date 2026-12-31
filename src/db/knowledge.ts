@@ -279,19 +279,24 @@ function ensureSchema(): void {
   const db = getDb();
   if (schemaDb === db) return;
 
-  // connection.ts creates only the base kg_* tables, so their presence says nothing about the
-  // search tables and triggers. Every statement in createKnowledgeSchema is IF NOT EXISTS.
-  const existing = new Set(
-    (db.prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'kg_%_fts'`).all() as { name: string }[]).map(row => row.name)
-  );
-  createKnowledgeSchema(db);
+  // Serialize schema discovery, creation, and backfill. If initialization fails halfway,
+  // roll it all back; otherwise the next connection could see an existing but empty index.
+  db.transaction(() => {
+    // connection.ts creates only the base kg_* tables, so their presence says nothing about the
+    // search tables and triggers. Every statement in createKnowledgeSchema is IF NOT EXISTS.
+    const existing = new Set(
+      (db.prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'kg_%'`).all() as { name: string }[]).map(row => row.name)
+    );
+    createKnowledgeSchema(db);
 
-  // Rows saved while a search table was missing are not in its index yet.
-  for (const table of KNOWLEDGE_FTS_TABLES) {
-    if (!existing.has(table)) {
-      db.exec(`INSERT INTO ${table}(${table}) VALUES ('rebuild')`);
+    // Backfill tables that were absent or were missing a maintenance trigger.
+    for (const table of KNOWLEDGE_FTS_TABLES) {
+      const base = table.slice(0, -4);
+      if (!existing.has(table) || !existing.has(`${base}_ai`) || !existing.has(`${base}_ad`)) {
+        db.exec(`INSERT INTO ${table}(${table}) VALUES ('rebuild')`);
+      }
     }
-  }
+  }).immediate();
   schemaDb = db;
 }
 
