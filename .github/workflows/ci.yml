@@ -67,6 +67,9 @@ jobs:
       - name: Verify source-qualified identity and legacy migration
         run: node tests/source-identity-test.js
 
+      - name: Verify knowledge FTS backfill and recovery
+        run: node tests/knowledge-memory-test.js
+
       - name: Run parser fixture tests
         shell: bash
         run: |
