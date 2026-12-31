@@ -1,4 +1,4 @@
-name: Issue 32 lockfile audit remediation (temporary diagnostic)
+name: Issue 32 focused minimal dependency remediation (temporary diagnostic)
 on:
   push:
     branches: ['dot/audit-issue32-20261231']
@@ -9,8 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: ['.', 'agents', 'web']
-    name: Remediate ${{ matrix.project }}
+        project: ['agents', 'web']
+    name: Minimum ${{ matrix.project }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -27,9 +27,21 @@ jobs:
         run: |
           cp package.json "$RUNNER_TEMP/before-package.json"
           cp package-lock.json "$RUNNER_TEMP/before-lock.json"
+          # Resolve the minimum patched Vite release and its compatible native bundler.
+          node -e '
+            const fs = require("fs");
+            const p=JSON.parse(fs.readFileSync("package.json","utf8"));
+            p.overrides={...p.overrides,vite:"8.3.7",rolldown:"1.2.18"};
+            fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");
+          '
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
           set +e
           npm audit fix --package-lock-only --ignore-scripts --no-fund --json --registry=https://registry.npmjs.org > "$RUNNER_TEMP/fix.json"
           fixrc=$?
+          set -e
+          cp "$RUNNER_TEMP/before-package.json" package.json
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+          set +e
           npm audit --package-lock-only --json --registry=https://registry.npmjs.org > "$RUNNER_TEMP/after-audit.json"
           auditrc=$?
           set -e
