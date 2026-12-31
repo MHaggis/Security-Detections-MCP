@@ -560,6 +560,49 @@ export function logDecision(
 }
 
 /**
+ * Preserve valid FTS5 expressions (phrases, boolean operators, prefixes and
+ * column filters) verbatim. Ordinary identifiers such as filenames and CVEs
+ * can be invalid FTS5 barewords, so retry parser errors with those terms quoted.
+ * FTS still tokenizes punctuation; this is a token phrase, not an exact byte match.
+ */
+function runKnowledgeMatch<T>(query: string, execute: (match: string) => T): T {
+  const trimmed = query.trim();
+  if (!trimmed) return execute('""');
+
+  try {
+    return execute(query);
+  } catch (error) {
+    if (!(error instanceof Error) || (error as Error & { code?: string }).code !== 'SQLITE_ERROR') {
+      throw error;
+    }
+
+    // A hyphenated bareword may be interpreted as an FTS column exclusion.
+    // Unknown explicit column filters remain filters (and still fail on tables
+    // without that column), even when another term needs literal quoting.
+    const syntaxError = /^fts5: syntax error|^unterminated string/i.test(error.message);
+    const invalidBareword = /^no such column:/i.test(error.message)
+      && (/[\w]-[\w]/.test(trimmed) || /\b[A-Za-z]:[\\/]/.test(trimmed));
+    if (!syntaxError && !invalidBareword) throw error;
+
+    // Keep FTS grammar punctuation (column filters, grouping, prefix and
+    // phrase concatenation markers) outside the quoted token. A Windows drive
+    // path is recognized first so its colon is not treated as a column filter.
+    // Commas delimit optional NEAR distances; elsewhere they're literal text.
+    const terms = /\bNEAR\s*\(/.test(trimmed)
+      ? /"(?:[^"]|"")*"|[A-Za-z]:[\\/][^\s()+*^{}:,]+|-?[\w\u0080-\uFFFF]+(?=\s*:)|-(?=\{)|[^\s()+*^{}:,]+/g
+      : /"(?:[^"]|"")*"|[A-Za-z]:[\\/][^\s()+*^{}]+|-?[\w\u0080-\uFFFF]+(?=\s*:)|-(?=\{)|[^\s()+*^{}:]+/g;
+    const repaired = trimmed.replace(terms, (term: string, offset: number) => {
+      if (/^"(?:[^"]|"")*"$|^[A-Za-z0-9_\u0080-\uFFFF]+$/.test(term)) return term;
+      if (/^-[\w\u0080-\uFFFF]+$/.test(term) && /^\s*:/.test(trimmed.slice(offset + term.length))) return term;
+      if (term === '-' && trimmed[offset + 1] === '{') return term;
+      return '"' + term.replace(/"/g, '""') + '"';
+    });
+    if (repaired === trimmed) throw error;
+    return execute(repaired);
+  }
+}
+
+/**
  * Get decisions relevant to a context (uses FTS)
  */
 export function getRelevantDecisions(
@@ -571,7 +614,7 @@ export function getRelevantDecisions(
   const limit = options.limit || 20;
 
   // Use FTS to find relevant decisions
-  const rows = db.prepare(`
+  const rows = runKnowledgeMatch(contextQuery, match => db.prepare(`
     SELECT d.* FROM kg_decisions d
     JOIN kg_decisions_fts fts ON d.rowid = fts.rowid
     WHERE kg_decisions_fts MATCH ?
@@ -580,11 +623,11 @@ export function getRelevantDecisions(
     ORDER BY rank
     LIMIT ?
   `).all(
-    contextQuery,
+    match,
     ...(options.decision_type ? [options.decision_type] : []),
     ...(options.session_id ? [options.session_id] : []),
     limit
-  ) as Array<KnowledgeDecision & { entities_involved: string }>;
+  )) as Array<KnowledgeDecision & { entities_involved: string }>;
 
   return rows.map(row => ({
     ...row,
@@ -665,7 +708,7 @@ export function getRelevantLearnings(
   const db = getDb();
   const limit = options.limit || 10;
 
-  const rows = db.prepare(`
+  const rows = runKnowledgeMatch(taskQuery, match => db.prepare(`
     SELECT l.* FROM kg_learnings l
     JOIN kg_learnings_fts fts ON l.rowid = fts.rowid
     WHERE kg_learnings_fts MATCH ?
@@ -673,10 +716,10 @@ export function getRelevantLearnings(
     ORDER BY l.times_applied DESC, rank
     LIMIT ?
   `).all(
-    taskQuery,
+    match,
     ...(options.learning_type ? [options.learning_type] : []),
     limit
-  ) as KnowledgeLearning[];
+  )) as KnowledgeLearning[];
 
   return rows;
 }
@@ -814,12 +857,12 @@ export function searchKnowledge(query: string, limit = 30): SearchResult[] {
 
   // Search entities
   try {
-    const entityRows = db.prepare(`
+    const entityRows = runKnowledgeMatch(query, match => db.prepare(`
       SELECT e.*, rank FROM kg_entities e
       JOIN kg_entities_fts fts ON e.rowid = fts.rowid
       WHERE kg_entities_fts MATCH ?
       ORDER BY rank LIMIT ?
-    `).all(query, perTypeLimit) as Array<KnowledgeEntity & { rank: number }>;
+    `).all(match, perTypeLimit)) as Array<KnowledgeEntity & { rank: number }>;
     results.push(...entityRows.map(r => ({
       type: 'entity' as const,
       id: r.id,
@@ -833,12 +876,12 @@ export function searchKnowledge(query: string, limit = 30): SearchResult[] {
 
   // Search relations
   try {
-    const relationRows = db.prepare(`
+    const relationRows = runKnowledgeMatch(query, match => db.prepare(`
       SELECT r.*, rank FROM kg_relations r
       JOIN kg_relations_fts fts ON r.rowid = fts.rowid
       WHERE kg_relations_fts MATCH ?
       ORDER BY rank LIMIT ?
-    `).all(query, perTypeLimit) as Array<KnowledgeRelation & { rank: number }>;
+    `).all(match, perTypeLimit)) as Array<KnowledgeRelation & { rank: number }>;
     results.push(...relationRows.map(r => ({
       type: 'relation' as const,
       id: r.id,
@@ -851,12 +894,12 @@ export function searchKnowledge(query: string, limit = 30): SearchResult[] {
 
   // Search observations
   try {
-    const obsRows = db.prepare(`
+    const obsRows = runKnowledgeMatch(query, match => db.prepare(`
       SELECT o.*, rank FROM kg_observations o
       JOIN kg_observations_fts fts ON o.rowid = fts.rowid
       WHERE kg_observations_fts MATCH ?
       ORDER BY rank LIMIT ?
-    `).all(query, perTypeLimit) as Array<KnowledgeObservation & { rank: number }>;
+    `).all(match, perTypeLimit)) as Array<KnowledgeObservation & { rank: number }>;
     results.push(...obsRows.map(r => ({
       type: 'observation' as const,
       id: r.id,
@@ -870,12 +913,12 @@ export function searchKnowledge(query: string, limit = 30): SearchResult[] {
 
   // Search decisions
   try {
-    const decRows = db.prepare(`
+    const decRows = runKnowledgeMatch(query, match => db.prepare(`
       SELECT d.*, rank FROM kg_decisions d
       JOIN kg_decisions_fts fts ON d.rowid = fts.rowid
       WHERE kg_decisions_fts MATCH ?
       ORDER BY rank LIMIT ?
-    `).all(query, perTypeLimit) as Array<KnowledgeDecision & { rank: number }>;
+    `).all(match, perTypeLimit)) as Array<KnowledgeDecision & { rank: number }>;
     results.push(...decRows.map(r => ({
       type: 'decision' as const,
       id: r.id,
@@ -889,12 +932,12 @@ export function searchKnowledge(query: string, limit = 30): SearchResult[] {
 
   // Search learnings
   try {
-    const learnRows = db.prepare(`
+    const learnRows = runKnowledgeMatch(query, match => db.prepare(`
       SELECT l.*, rank FROM kg_learnings l
       JOIN kg_learnings_fts fts ON l.rowid = fts.rowid
       WHERE kg_learnings_fts MATCH ?
       ORDER BY rank LIMIT ?
-    `).all(query, perTypeLimit) as Array<KnowledgeLearning & { rank: number }>;
+    `).all(match, perTypeLimit)) as Array<KnowledgeLearning & { rank: number }>;
     results.push(...learnRows.map(r => ({
       type: 'learning' as const,
       id: r.id,
