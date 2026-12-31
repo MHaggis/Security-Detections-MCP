@@ -437,6 +437,8 @@ learnings = get_learnings(
 
 The knowledge graph uses SQLite FTS5 for full-text search across all knowledge types.
 
+Valid FTS5 queries (quoted phrases, boolean operators, prefixes and column filters) are unchanged. If an ordinary search term such as `sdclt.exe`, `STORM-0501` or a Windows path causes an FTS5 parser error, the knowledge searches retry with punctuation-bearing terms quoted. A quoted identifier matches an ordered sequence of FTS tokens, not exact punctuation bytes.
+
 ### Search Capabilities
 
 - **Decisions**: Search reasoning, context, and decision text
