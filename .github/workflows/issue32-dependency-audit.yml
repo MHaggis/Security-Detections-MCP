@@ -1,16 +1,16 @@
-name: Issue 32 focused minimal dependency remediation (temporary diagnostic)
+name: Issue 32 exact candidate audit (temporary diagnostic)
 on:
   push:
     branches: ['dot/audit-issue32-20261231']
 permissions:
   contents: read
 jobs:
-  remediate:
+  audit:
     strategy:
       fail-fast: false
       matrix:
-        project: ['agents', 'web']
-    name: Minimum ${{ matrix.project }}
+        project: ['.', 'agents', 'web', 'automation']
+    name: Audit ${{ matrix.project }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -18,48 +18,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: 'c329cbccfc80fff20a884b95948cb74b85aa5c14'
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Generate compatible audit fix without install scripts
+      - name: Verify pinned candidate dependency graph
         shell: bash
         run: |
-          cp package.json "$RUNNER_TEMP/before-package.json"
-          cp package-lock.json "$RUNNER_TEMP/before-lock.json"
-          # Resolve the minimum patched Vite release and its compatible native bundler.
-          node -e '
-            const fs = require("fs");
-            const p=JSON.parse(fs.readFileSync("package.json","utf8"));
-            p.overrides={...p.overrides,vite:"8.3.7",rolldown:"1.2.18"};
-            fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");
-          '
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
-          set +e
-          npm audit fix --package-lock-only --ignore-scripts --no-fund --json --registry=https://registry.npmjs.org > "$RUNNER_TEMP/fix.json"
-          fixrc=$?
-          set -e
-          cp "$RUNNER_TEMP/before-package.json" package.json
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
-          set +e
-          npm audit --package-lock-only --json --registry=https://registry.npmjs.org > "$RUNNER_TEMP/after-audit.json"
-          auditrc=$?
-          set -e
-          echo "npm audit fix exit: $fixrc; npm audit exit: $auditrc"
-          cmp package.json "$RUNNER_TEMP/before-package.json"
-          node -e '
-            const fs = require("fs");
-            const read = p => JSON.parse(fs.readFileSync(p,"utf8"));
-            const before = read(process.env.RUNNER_TEMP + "/before-lock.json");
-            const after = read("package-lock.json");
-            const report = read(process.env.RUNNER_TEMP + "/after-audit.json");
-            if (!report.metadata || !report.vulnerabilities) { console.error(JSON.stringify(report)); process.exit(1); }
-            console.log("AFTER_AUDIT_METADATA", JSON.stringify(report.metadata));
-            for (const [name, data] of Object.entries(report.vulnerabilities)) console.log("AFTER_AUDIT_FINDING", JSON.stringify({name,severity:data.severity,range:data.range,nodes:data.nodes,via:data.via.map(v=>typeof v==="string"?v:{source:v.source,name:v.name,url:v.url,severity:v.severity,range:v.range}),fixAvailable:data.fixAvailable}));
-            const keys = new Set([...Object.keys(before.packages), ...Object.keys(after.packages)]);
-            for (const path of keys) if (JSON.stringify(before.packages[path]) !== JSON.stringify(after.packages[path])) console.log("LOCK_CHANGE", JSON.stringify({path, beforeVersion:before.packages[path]?.version??null, after:after.packages[path]??null}));
-            const beforeMeta = {...before}; delete beforeMeta.packages;
-            const afterMeta = {...after}; delete afterMeta.packages;
-            if (JSON.stringify(beforeMeta) !== JSON.stringify(afterMeta)) console.log("LOCK_META", JSON.stringify(afterMeta));
-          '
-          git diff --stat -- package-lock.json
+          git rev-parse HEAD
+          npm audit --package-lock-only --json --registry=https://registry.npmjs.org > "$RUNNER_TEMP/audit.json" || true
+          node -e 'const a = JSON.parse(require("fs").readFileSync(process.env.RUNNER_TEMP+"/audit.json","utf8")); if (!a.metadata || !a.vulnerabilities) process.exit(1); console.log("AUDIT_METADATA",JSON.stringify(a.metadata)); for (const [name,data] of Object.entries(a.vulnerabilities)) console.log("AUDIT_FINDING",JSON.stringify({name,severity:data.severity,range:data.range,nodes:data.nodes})); if (a.metadata.vulnerabilities.total !== 0) process.exit(1)'
