@@ -84,6 +84,15 @@ assert.equal(findDecision('sdclt NOT unrelated'), 1, 'valid FTS NOT remains supp
 assert.equal(findDecision('fresh OR earlier'), 2, 'valid FTS OR remains supported');
 assert.equal(findDecision('sdclt.exe OR fresh'), 2, 'literal repair retains OR');
 assert.equal(findDecision('context:fresh'), 1, 'valid FTS column filter remains supported');
+assert.equal(findDecision('context:sdclt.exe'), 1, 'literal repair retains explicit column filter');
+assert.equal(findDecision('(sdclt.exe OR fresh) NOT unrelated'), 2, 'literal repair retains Boolean grouping');
+assert.deepEqual(searchKnowledge('context:sdclt.exe').map(r => r.type), ['decision'], 'repair does not broaden column filters across tables');
+assert.throws(() => findDecision('unknownfield:sdclt.exe'), /no such column: unknownfield/, 'unknown explicit column filter remains an error');
+assert.equal(searchKnowledge('unknownfield:sdclt.exe').length, 0, 'combined search does not reinterpret unknown fields');
+save('prefixprobe.exeExtra');
+assert.equal(findDecision('prefixprobe.exe'), 0, 'literal phrase is not a prefix');
+assert.equal(findDecision('prefixprobe.exe*'), 1, 'literal repair retains prefix marker');
+assert.equal(findDecision('NEAR(sdclt.exe context, 2)'), 1, 'literal repair retains NEAR grouping and distance');
 assert.deepEqual(searchKnowledge('context:fresh').map(r => r.type), ['decision'], 'unknown columns stay unsearchable');
 assert.equal(getRelevantDecisions('sdclt.exe', { decision_type: 'missing' }).length, 0, 'decision type filter applies after repair');
 assert.equal(getRelevantLearnings('sdclt.exe', { learning_type: 'missing' }).length, 0, 'learning type filter applies after repair');
