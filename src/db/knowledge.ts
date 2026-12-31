@@ -264,21 +264,40 @@ function createKnowledgeIndexes(db: Database.Database): void {
 // Entity Operations
 // ============================================================================
 
-let schemaInitialized = false;
+const KNOWLEDGE_FTS_TABLES = [
+  'kg_entities_fts',
+  'kg_relations_fts',
+  'kg_observations_fts',
+  'kg_decisions_fts',
+  'kg_learnings_fts',
+];
+
+// The connection whose schema is ready. A rebuilt database is a new connection, so it is prepared again.
+let schemaDb: Database.Database | null = null;
 
 function ensureSchema(): void {
-  if (!schemaInitialized) {
-    // Check if tables already exist (created by connection.ts)
-    const db = getDb();
-    const tableExists = db.prepare(`
-      SELECT name FROM sqlite_master WHERE type='table' AND name='kg_entities'
-    `).get();
-    
-    if (!tableExists) {
-      createKnowledgeSchema(db);
+  const db = getDb();
+  if (schemaDb === db) return;
+
+  // Serialize schema discovery, creation, and backfill. If initialization fails halfway,
+  // roll it all back; otherwise the next connection could see an existing but empty index.
+  db.transaction(() => {
+    // connection.ts creates only the base kg_* tables, so their presence says nothing about the
+    // search tables and triggers. Every statement in createKnowledgeSchema is IF NOT EXISTS.
+    const existing = new Set(
+      (db.prepare(`SELECT name FROM sqlite_master WHERE name LIKE 'kg_%'`).all() as { name: string }[]).map(row => row.name)
+    );
+    createKnowledgeSchema(db);
+
+    // Backfill tables that were absent or were missing a maintenance trigger.
+    for (const table of KNOWLEDGE_FTS_TABLES) {
+      const base = table.slice(0, -4);
+      if (!existing.has(table) || !existing.has(`${base}_ai`) || !existing.has(`${base}_ad`)) {
+        db.exec(`INSERT INTO ${table}(${table}) VALUES ('rebuild')`);
+      }
     }
-    schemaInitialized = true;
-  }
+  }).immediate();
+  schemaDb = db;
 }
 
 /**
