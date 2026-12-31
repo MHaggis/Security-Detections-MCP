@@ -577,19 +577,26 @@ function runKnowledgeMatch<T>(query: string, execute: (match: string) => T): T {
     }
 
     // A hyphenated bareword may be interpreted as an FTS column exclusion.
-    // Do not reinterpret unknown explicit column filters as ordinary text.
+    // Unknown explicit column filters remain filters (and still fail on tables
+    // without that column), even when another term needs literal quoting.
     const syntaxError = /^fts5: syntax error|^unterminated string/i.test(error.message);
-    const hyphenatedWord = !trimmed.includes(':') && /[\w]-[\w]/.test(trimmed);
-    const invalidBareword = hyphenatedWord && /^no such column:/i.test(error.message);
+    const invalidBareword = /^no such column:/i.test(error.message)
+      && (/[\w]-[\w]/.test(trimmed) || /\b[A-Za-z]:[\\/]/.test(trimmed));
     if (!syntaxError && !invalidBareword) throw error;
 
-    // Existing quoted phrases and bareword operators stay intact. Double any
-    // embedded quotes according to SQLite's FTS5 string escaping rules.
-    const terms = trimmed.match(/"(?:[^"]|"")*"\*?|\S+/g) ?? [];
-    const repaired = terms.map(term => {
-      if (/^(?:"(?:[^"]|"")*"|[A-Za-z0-9_\u0080-\uFFFF]+)\*?$/.test(term)) return term;
+    // Keep FTS grammar punctuation (column filters, grouping, prefix and
+    // phrase concatenation markers) outside the quoted token. A Windows drive
+    // path is recognized first so its colon is not treated as a column filter.
+    // Commas delimit optional NEAR distances; elsewhere they're literal text.
+    const terms = /\bNEAR\s*\(/.test(trimmed)
+      ? /"(?:[^"]|"")*"|[A-Za-z]:[\\/][^\s()+*^{}:,]+|-?[\w\u0080-\uFFFF]+(?=\s*:)|-(?=\{)|[^\s()+*^{}:,]+/g
+      : /"(?:[^"]|"")*"|[A-Za-z]:[\\/][^\s()+*^{}]+|-?[\w\u0080-\uFFFF]+(?=\s*:)|-(?=\{)|[^\s()+*^{}:]+/g;
+    const repaired = trimmed.replace(terms, (term: string, offset: number) => {
+      if (/^"(?:[^"]|"")*"$|^[A-Za-z0-9_\u0080-\uFFFF]+$/.test(term)) return term;
+      if (/^-[\w\u0080-\uFFFF]+$/.test(term) && /^\s*:/.test(trimmed.slice(offset + term.length))) return term;
+      if (term === '-' && trimmed[offset + 1] === '{') return term;
       return '"' + term.replace(/"/g, '""') + '"';
-    }).join(' ');
+    });
     if (repaired === trimmed) throw error;
     return execute(repaired);
   }
