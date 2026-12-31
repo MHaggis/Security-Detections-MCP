@@ -1,0 +1,41 @@
+name: Issue 32 dependency audit (temporary diagnostic)
+on:
+  push:
+    branches: ['dot/audit-issue32-20261231']
+permissions:
+  contents: read
+jobs:
+  audit:
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ['.', 'agents', 'web', 'automation']
+    name: Audit ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Audit resolved dependencies, including dev
+        shell: bash
+        run: |
+          set +e
+          npm audit --package-lock-only --json --registry=https://registry.npmjs.org > "$RUNNER_TEMP/audit.json"
+          rc=$?
+          set -e
+          echo "npm audit exit: $rc"
+          node -e '
+            const fs = require("fs");
+            const a = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/audit.json","utf8"));
+            if (!a.metadata || !a.vulnerabilities) { console.error(JSON.stringify(a)); process.exit(1); }
+            console.log("AUDIT_METADATA", JSON.stringify(a.metadata));
+            for (const [name, data] of Object.entries(a.vulnerabilities)) {
+              console.log("AUDIT_FINDING", JSON.stringify({name,severity:data.severity,isDirect:data.isDirect,range:data.range,nodes:data.nodes,via:data.via.map(v=>typeof v==="string"?v:{source:v.source,name:v.name,title:v.title,url:v.url,severity:v.severity,range:v.range}),fixAvailable:data.fixAvailable}));
+            }
+          '
